@@ -1,29 +1,26 @@
-package html
+package parser
 
 import (
-	"net/http"
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
-	"strconv"
+	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
-func GetHtml(resp *http.Response) *html.Node {
-	doc, err := html.Parse(resp.Body) 
-	if err != nil {
-	}
-	return doc 
+func GetHtml(resp *http.Response) (*html.Node, error) {
+	return html.Parse(resp.Body)
 }
 
 func GetStatus(resp *http.Response) string {
 	return strconv.Itoa(resp.StatusCode)
-} 
+}
 
 func CleanUrl(href string, base *url.URL) (string, bool) {
 	href = strings.TrimSpace(href)
 	if href == "" {
-		return "", false // href="" 
+		return "", false // href=""
 	}
 
 	ref, err := url.Parse(href)
@@ -64,8 +61,8 @@ func CleanUrl(href string, base *url.URL) (string, bool) {
 }
 
 func FindUrls(doc *html.Node) []string {
-	var urls []string 
-	for n:= range doc.Descendants() {
+	var urls []string
+	for n := range doc.Descendants() {
 		if n.Type == html.ElementNode && n.DataAtom == atom.A {
 			for _, a := range n.Attr {
 				if a.Key == "href" {
@@ -74,6 +71,6 @@ func FindUrls(doc *html.Node) []string {
 				}
 			}
 		}
-	} 
-	return urls 
+	}
+	return urls
 }
