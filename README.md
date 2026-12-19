@@ -25,6 +25,36 @@ Checked 7 links, 2 dead.
 
 Only dead links are printed, sorted, together with the page each one was found on.
 
+### JSON output
+
+`--json` prints every link the crawler found, dead or not. The flag goes before the URL.
+
+```bash
+./scraper/scraper --json https://example.com
+```
+
+```json
+[
+  {
+    "from": "https://example.com/",
+    "to": "https://example.com/missing.html",
+    "status": "404"
+  }
+]
+```
+
+`status` is the HTTP status code of `to`, or an error message if it could not be reached. A link that
+appears on several pages is listed once per page.
+
+### Demo site
+
+`demo` serves a small made-up café website with a few dead links, so you can try the crawler locally:
+
+```bash
+go run ./demo                                  # serves http://localhost:8080
+./scraper/scraper http://localhost:8080        # in another terminal
+```
+
 ## How it works
 
 ```
@@ -53,8 +83,10 @@ Only dead links are printed, sorted, together with the page each one was found o
 ## Project structure
 
 ```
+demo/
+  main.go                  Demo site to crawl
 scraper/
-  main.go                  Entry point, broker, watcher and worker pool
+  main.go                  Entry point, broker, watcher, worker pool and output (+ tests)
   internal/
     parser/                HTML parsing, link extraction and URL normalisation (+ tests)
     urlutil/               URL validation and internal/external classification
@@ -68,7 +100,7 @@ go test ./...
 
 `internal/parser/parser_test.go` has table-driven tests for URL normalisation: relative and
 protocol-relative links, fragments, trailing slashes, host case, default ports and rejected
-schemes.
+schemes. `scraper/main_test.go` crawls a local test server and checks the link graph.
 
 ## Limitations
 

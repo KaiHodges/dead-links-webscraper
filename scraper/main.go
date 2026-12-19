@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"flag"
 	"fmt"
 	p "github.com/KaiHodges/dead-links-webscraper/scraper/internal/parser"
 	inp "github.com/KaiHodges/dead-links-webscraper/scraper/internal/urlutil"
@@ -15,7 +17,7 @@ import (
 	"time"
 )
 
-//errorValue (valid/404/500 etc.), location (internal/external)
+// errorValue (valid/404/500 etc.), location (internal/external)
 type UrlStatus struct {
 	errorValue string
 	isInternal bool
@@ -24,9 +26,23 @@ type UrlStatus struct {
 
 var client = &http.Client{Timeout: 10 * time.Second}
 
+// A link from one page to another URL, identified by its two ends
+type edge struct {
+	from, to string
+}
+
 type MapContainer struct {
 	mu     *sync.Mutex
 	urlMap map[string]UrlStatus
+	edges  map[edge]struct{} // every link found, also links to URLs already seen
+}
+
+// Link is one entry in the --json output. Status is an HTTP status code,
+// or an error message if the URL could not be reached.
+type Link struct {
+	From   string `json:"from"`
+	To     string `json:"to"`
+	Status string `json:"status"`
 }
 
 // Broker to handle channels, contains slice for dynamically sizeable storage of links
@@ -105,6 +121,7 @@ func worker(wg *sync.WaitGroup, disc chan string, toFetch chan string, baseURL s
 				}
 
 				mapCont.mu.Lock()
+				mapCont.edges[edge{url, clean}] = struct{}{}
 				if _, seen := mapCont.urlMap[clean]; !seen {
 					mapCont.urlMap[clean] = UrlStatus{errorValue: "pending", foundOn: url}
 					winners = append(winners, clean)
@@ -135,40 +152,18 @@ func worker(wg *sync.WaitGroup, disc chan string, toFetch chan string, baseURL s
 	}
 }
 
-func main() {
-	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: ./scraper <url>   e.g. ./scraper https://example.com")
-		os.Exit(1)
-	}
-	input := os.Args[1]
-	if !inp.IsUrl(input) {
-		fmt.Fprintf(os.Stderr, "%s is not a valid URL, e.g. https://example.com\n", input)
-		os.Exit(1)
-	}
-	fmt.Println("Crawling", input, "...")
-
-	// Map to access and store the visited URLs
+// Crawls the site at baseURL and returns once every reachable link is checked
+func crawl(baseURL string) MapContainer {
+	// urlMap stores the visited URLs
 	// KEY=URL, VALUE: errorValue (valid/404/500 etc.), location (internal/external)
-	var urlMap = make(map[string]UrlStatus)
 	var wg sync.WaitGroup
-	var mu sync.Mutex
-	mapCont := MapContainer{&mu, urlMap}
+	mapCont := MapContainer{&sync.Mutex{}, make(map[string]UrlStatus), make(map[edge]struct{})}
 
 	discovered := make(chan string, 1024)
 	toFetch := make(chan string, 1024)
 	done := make(chan int)
 	workerCount := 16
 
-	parsedBase, err := u.Parse(input)
-	if err != nil {
-		log.Panic("seed URL wont parse: " + err.Error())
-	}
-
-	baseURL, ok := p.CleanUrl(input, parsedBase)
-	if !ok {
-		log.Panic("seed URL rejected by CleanUrl")
-
-	}
 	mapCont.urlMap[baseURL] = UrlStatus{errorValue: "pending", foundOn: "start URL"}
 	wg.Add(1)
 	discovered <- baseURL
@@ -180,16 +175,75 @@ func main() {
 	go watcher(&wg, done)
 	<-done
 
+	return mapCont
+}
+
+// Lists every link found, sorted so that the output is the same on every run
+func linkGraph(mc MapContainer) []Link {
+	links := make([]Link, 0, len(mc.edges))
+	for e := range mc.edges {
+		links = append(links, Link{e.from, e.to, mc.urlMap[e.to].errorValue})
+	}
+	sort.Slice(links, func(i, j int) bool {
+		if links[i].From != links[j].From {
+			return links[i].From < links[j].From
+		}
+		return links[i].To < links[j].To
+	})
+	return links
+}
+
+func printDead(mc MapContainer) {
 	var dead []string
-	for link, s := range mapCont.urlMap {
+	for link, s := range mc.urlMap {
 		if code, err := strconv.Atoi(s.errorValue); err != nil || code >= 400 {
 			dead = append(dead, link)
 		}
 	}
 	sort.Strings(dead)
 	for _, link := range dead {
-		s := mapCont.urlMap[link]
+		s := mc.urlMap[link]
 		fmt.Printf("%s  %s  (found on %s)\n", s.errorValue, link, s.foundOn)
 	}
-	fmt.Printf("\nChecked %d links, %d dead.\n", len(mapCont.urlMap), len(dead))
+	fmt.Printf("\nChecked %d links, %d dead.\n", len(mc.urlMap), len(dead))
+}
+
+func main() {
+	asJSON := flag.Bool("json", false, "print every link found as JSON instead of listing the dead ones")
+	flag.Usage = func() {
+		fmt.Fprintln(os.Stderr, "usage: ./scraper [--json] <url>   e.g. ./scraper https://example.com")
+		flag.PrintDefaults()
+	}
+	flag.Parse()
+	if flag.NArg() != 1 {
+		flag.Usage()
+		os.Exit(1)
+	}
+	input := flag.Arg(0)
+	if !inp.IsUrl(input) {
+		fmt.Fprintf(os.Stderr, "%s is not a valid URL, e.g. https://example.com\n", input)
+		os.Exit(1)
+	}
+
+	parsedBase, err := u.Parse(input)
+	if err != nil {
+		log.Panic("seed URL wont parse: " + err.Error())
+	}
+	baseURL, ok := p.CleanUrl(input, parsedBase)
+	if !ok {
+		log.Panic("seed URL rejected by CleanUrl")
+	}
+
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetEscapeHTML(false) // keep & in URLs readable
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(linkGraph(crawl(baseURL))); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+
+	fmt.Println("Crawling", input, "...")
+	printDead(crawl(baseURL))
 }
